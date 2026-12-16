@@ -11,4 +11,5 @@ def DHT22_read(sensor,pin):
         return humidity, temperature_c
     except RuntimeError as error:
         print(error.args[0])
+        return None, None
 

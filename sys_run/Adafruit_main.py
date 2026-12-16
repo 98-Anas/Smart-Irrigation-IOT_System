@@ -1,204 +1,145 @@
-import Adafruit_MCP3008
-import board
+# Reads the sensors, drives the pump, charger and fan relays, and publishes
+# readings to Adafruit IO. Mode and pump commands arrive from Blynk_sender.py
+# through a System V message queue.
+import os
+import queue
 from time import sleep
+
+import Adafruit_MCP3008
 import paho.mqtt.client as mqtt
 from ipcqueue import sysvmq
-import ipcqueue
-import queue
 
-
-########NEW IMPORTS########
-import DHT_f
 import ADC_main
 import Cpu_Temp_f
+import DHT_f
 import relay_f
 
+# Adafruit IO credentials come from the environment so they are never committed.
+ADAFRUIT_IO_USERNAME = os.environ.get("ADAFRUIT_IO_USERNAME")
+ADAFRUIT_IO_KEY = os.environ.get("ADAFRUIT_IO_KEY")
+if not ADAFRUIT_IO_USERNAME or not ADAFRUIT_IO_KEY:
+    raise SystemExit("Set ADAFRUIT_IO_USERNAME and ADAFRUIT_IO_KEY before starting Adafruit_main.py")
 
-# Set to your Adafruit IO key.
-ADAFRUIT_IO_KEY = 'aio_HILI73f0Vkfk8ZIso9ozk78nevuA'
-
-# Set to your Adafruit IO username.
-ADAFRUIT_IO_USERNAME = 'zonzo'
-
-# Create an instance of the MQTT client.
-client = mqtt.Client()
-
-# Connect to the MQTT broker.
+# MQTT client. loop_start() runs paho's network thread, which sends keepalive
+# pings and reconnects after a dropped connection.
+try:
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+except AttributeError:  # paho-mqtt < 2.0
+    client = mqtt.Client()
 client.username_pw_set(ADAFRUIT_IO_USERNAME, ADAFRUIT_IO_KEY)
 client.connect("io.adafruit.com", 1883, 60)
+client.loop_start()
+
+# Actuator pins (BCM numbering)
+FAN = 20
+CHARGER = 21
+PUMP = 17
+
+# Thresholds
+MOISTURE_PUMP_ON = 50     # % above which the soil is dry: pump on
+MOISTURE_PUMP_OFF = 25    # % below which the soil is wet enough: pump off
+BATTERY_CHARGE_AT = 25    # % at or below which the charger turns on
+CPU_FAN_TEMP = 40         # degrees C
+BATTERY_FULL_VOLTS = 12.6
+
+# Sensors
+dht_sensor = DHT_f.DHT_init()
+adc = Adafruit_MCP3008.MCP3008(clk=11, cs=8, miso=9, mosi=10)
+
+command_queue = sysvmq.Queue(1)  # Queue shared with Blynk_sender.py
 
 
-# Actuators Objects
-fan_f = relay_f
-pump_f = relay_f
-charger_f = relay_f
-
-# Actuators Pins
-fan = 20
-charger = 21
-pump = 17
-
-# sensors inits
-dht_sensor=DHT_f.DHT_init()
-am = Adafruit_MCP3008.MCP3008(clk=11, cs=8, miso=9, mosi=10)
-
-queue_list = sysvmq.Queue(1)                                    # initialize the queue to read from
-
-# Adafruit IO Function
 def send_to_adafruit_io(feed_name, value):
-    topic = f"{ADAFRUIT_IO_USERNAME}/feeds/{feed_name}"
-    client.publish(topic, str(value))
+    client.publish(f"{ADAFRUIT_IO_USERNAME}/feeds/{feed_name}", str(value))
 
 
-# Blynk & Adafruit values
-mode = "0"                                              # Automatic mode
-data = "0"                                              # Pump off initially
-pstate = 0
+def latest_command(mode, data):
+    """Return the newest (mode, data) from Blynk without blocking.
+
+    Blynk_sender.py only sends when a button changes, so the loop keeps the
+    last values and runs every cycle instead of waiting for the next press.
+    """
+    try:
+        while True:
+            mode, data = command_queue.get(block=False)
+    except queue.Empty:
+        pass
+    return mode, data
 
 
-while True:
+def run_cycle(mode, data, pump_state):
+    """Read every sensor, update the relays and publish. Returns the pump state."""
+    send_to_adafruit_io("mode", 0 if mode == "0" else 1)
 
-    # Receive messages from the queue
-    # mode, data, plant_type = queue_list.get(block=False)
-    mode, data = queue_list.get()
-#    print(f"Received: {mode}, {data}")
+    cpu_temperature = Cpu_Temp_f.get_cpu_temperature()
+    if cpu_temperature is not None:
+        cpu_temperature = int(cpu_temperature)
+        send_to_adafruit_io("cpu_temp", cpu_temperature)
+    sleep(0.5)
 
+    humidity, temperature = DHT_f.DHT22_read(dht_sensor, 4)
+    if humidity is not None and temperature is not None:
+        send_to_adafruit_io("Temperature", temperature)
+        send_to_adafruit_io("Humidity", humidity)
+    sleep(0.5)
 
-    if mode == "0":                                     # If automatic mode read the sensor and update automatically
-        sleep(0.5)
-        send_to_adafruit_io("mode", 0)
+    volts, moisture = ADC_main.read_ADC(adc)
+    battery = max(0, min(100, int((volts * 100) / BATTERY_FULL_VOLTS)))
+    sleep(0.5)
 
-	# CPU Temp read and send
-        cputemperature = int(Cpu_Temp_f.get_cpu_temperature())
-        send_to_adafruit_io("cpu_temp",cputemperature)
-#        print("CPU Temperature: ", cputemperature)
-
-        sleep(0.5)
-
-	#temp_humid_readings()
-        prev_humid,prev_temp = DHT_f.DHT22_read(dht_sensor,4) # save previous readings
-        send_to_adafruit_io("Temperature", prev_temp)
-        send_to_adafruit_io("Humidity", prev_humid)
-
-        sleep(1.5)
-
-        volt, mois_per = ADC_main.read_ADC(am)
-        volt_per = int((volt*100) / 12.6)
-#        print("volt and batterycap = ",volt," ",volt_per)
-
-        sleep(1.5)
-
-
-        if mois_per > 50:
-#            print("No water, Can you please water me")
-            pstate = 1
-            pump_f.on(pump)
-
-        elif mois_per < 25:
-#            print("I'm sufficient")
-            pstate = 0
-            pump_f.off(pump)
-
-        if (mois_per > 0 and mois_per < 100):    # Send value only if change bigger than 2.5
-            send_to_adafruit_io("soil moisture", mois_per)
-#            print("Sent moisture value of:",mois_per)
-            sleep(1.5)
-
-        if (mois_per > 0 and mois_per < 100):    # Send value only if change bigger than 2.5
-            send_to_adafruit_io("BatteryCapacity", volt_per)
-#            print("Sent battery value of:",volt_per)
-            sleep(1.5)
-
-        if volt_per <= 25:
-            charger_f.on(charger)
-#            print("charger on")
-            sleep(1.5)
-            send_to_adafruit_io("AutoCharge", 1)
-
-        elif volt_per > 25:
-            charger_f.off(charger)
-#            print("charger off")
-            sleep(1.5)
-            send_to_adafruit_io("AutoCharge", 0)
-
-        if cputemperature < 40:
-            fan_f.on(fan)
-#            print("fan off")
-            sleep(1.5)
-            send_to_adafruit_io("fan_indicator", 0)
-
-        elif cputemperature > 40:
-            fan_f.off(fan)
-#            print("fan on")
-            sleep(0.5)
-            send_to_adafruit_io("fan_indicator", 1)
-
-    elif mode == "1":                                   # If mode is manual control by button
-        sleep(0.5)
-        send_to_adafruit_io("mode", 1)
-
-        # CPU Temp read and send
-        cputemperature = int(Cpu_Temp_f.get_cpu_temperature())
-        send_to_adafruit_io("cpu_temp",cputemperature)
-#        print("CPU Temperature: ", cputemperature)
-
-        sleep(0.5)
-
-        #temp_humid_readings()
-        prev_humid,prev_temp = DHT_f.DHT22_read(dht_sensor,4) # save previous readings
-        send_to_adafruit_io("Temperature", prev_temp)
-        send_to_adafruit_io("Humidity", prev_humid)
-
-        sleep(0.5)
-
-        volt, mois_per = ADC_main.read_ADC(am)
-        volt_per = int((volt*100) / 12.6)
-#        print("volt and batterycap = ",volt," ",volt_per)
-
-        sleep(0.5)
-
-
-        if (mois_per > 0 and mois_per < 100):    # Send value only if change bigger than 2.5
-            send_to_adafruit_io("soil moisture", mois_per)
-#            print("Sent moisture value of:",mois_per)
-            sleep(1.5)
-
-        if (mois_per > 0 and mois_per < 100):    # Send value only if change bigger than 2.5
-            send_to_adafruit_io("BatteryCapacity", volt_per)
-#            print("Sent battery value of:",volt_per)
-            sleep(1.5)
-
-        if volt_per <= 25:
-            charger_f.on(charger)
-#            print("charger on")
-            sleep(1.5)
-            send_to_adafruit_io("AutoCharge", 1)
-
-        elif volt_per > 25:
-            charger_f.off(charger)
-#            print("charger off")
-            sleep(1.5)
-            send_to_adafruit_io("AutoCharge", 0)
-
-        if cputemperature < 40:
-            fan_f.on(fan)
-#            print("fan off")
-            sleep(1.5)
-            send_to_adafruit_io("fan_indicator", 0)
-
-        elif cputemperature > 40:
-            fan_f.off(fan)
-#            print("fan on")
-            sleep(0.5)
-            send_to_adafruit_io("fan_indicator", 1)
-
+    if mode == "0":  # automatic: water by soil moisture
+        if moisture is not None and moisture > MOISTURE_PUMP_ON:
+            pump_state = 1
+            relay_f.on(PUMP)
+        elif moisture is not None and moisture < MOISTURE_PUMP_OFF:
+            pump_state = 0
+            relay_f.off(PUMP)
+    elif mode == "1":  # manual: follow the pump button
         if data == "1":
-            pump_f.on(pump)
-            pstate = 1
-
+            relay_f.on(PUMP)
+            pump_state = 1
         elif data == "0":
-            pump_f.off(pump)
-            pstate = 0
+            relay_f.off(PUMP)
+            pump_state = 0
 
-    send_to_adafruit_io("pump_indicator", pstate)
-    sleep(3)
+    if moisture is not None and 0 < moisture < 100:
+        send_to_adafruit_io("soil moisture", moisture)
+        sleep(1.5)
+
+    send_to_adafruit_io("BatteryCapacity", battery)
+    sleep(1.5)
+
+    if battery <= BATTERY_CHARGE_AT:
+        relay_f.on(CHARGER)
+        send_to_adafruit_io("AutoCharge", 1)
+    else:
+        relay_f.off(CHARGER)
+        send_to_adafruit_io("AutoCharge", 0)
+    sleep(1.5)
+
+    # Same relay calls as the original code. Check the fan wiring: below
+    # CPU_FAN_TEMP this calls relay_f.on() but reports the fan as off.
+    if cpu_temperature is not None:
+        if cpu_temperature < CPU_FAN_TEMP:
+            relay_f.on(FAN)
+            send_to_adafruit_io("fan_indicator", 0)
+        else:
+            relay_f.off(FAN)
+            send_to_adafruit_io("fan_indicator", 1)
+        sleep(0.5)
+
+    return pump_state
+
+
+def main():
+    mode, data = "0", "0"  # automatic mode, pump off
+    pump_state = 0
+    while True:
+        mode, data = latest_command(mode, data)
+        pump_state = run_cycle(mode, data, pump_state)
+        send_to_adafruit_io("pump_indicator", pump_state)
+        sleep(3)
+
+
+if __name__ == "__main__":
+    main()

@@ -100,41 +100,45 @@ This setup allows plants to receive **precisely the amount of water needed**, co
 
 ### Repository Structure
 ```
-
-Smart-Irrigation-IoT/
-│
-├── adafruit_script.py
-├── blynk_script.py
-├── requirements.txt
+Smart-Irrigation-IOT_System/
+├── run_program.sh          # starts both scripts
+├── sys_run/
+│   ├── Blynk_sender.py     # reads the Blynk buttons, sends changes over the IPC queue
+│   ├── Adafruit_main.py    # reads sensors, drives relays, publishes to Adafruit IO
+│   ├── ADC_main.py, ADC_f.py, Moisture_f.py, Volt_f.py   # MCP3008 readings
+│   ├── DHT_f.py            # DHT22 temperature and humidity
+│   ├── Cpu_Temp_f.py       # Raspberry Pi CPU temperature
+│   └── relay_f.py          # relay on/off helpers
 ├── images/
-│   ├── workflow.png
-│   ├── adafruit_dashboard.png
-│   ├── blynk_app.png
-│   └── circuit.png
 ├── README.md
 └── LICENSE
-
-````
+```
 
 ### Dependencies
 ```bash
 sudo apt update
 sudo apt install python3-pip
-pip install paho-mqtt requests adafruit-io ipcqueue
-````
+pip install paho-mqtt requests ipcqueue psutil RPi.GPIO Adafruit_MCP3008 Adafruit_DHT
+```
 
 ### Running the System
 
 1. Connect all sensors and modules to the Raspberry Pi.
 2. Configure Adafruit IO feeds:
 
-   * `soil_moisture`, `temperature`, `humidity`, `pump_indicator`, `mode_indicator`, `battery_capacity`, `autocharge`, `fan_indicator`
-3. Obtain the **Blynk Auth Token** and **Adafruit IO API Key**.
+   * `soil moisture`, `Temperature`, `Humidity`, `pump_indicator`, `mode`, `BatteryCapacity`, `AutoCharge`, `fan_indicator`, `cpu_temp`
+3. Obtain the **Blynk Auth Token** and **Adafruit IO API Key**, and export them. Keep them out of the code and out of git:
+
+```bash
+export BLYNK_AUTH_TOKEN="your-blynk-token"
+export ADAFRUIT_IO_USERNAME="your-adafruit-username"
+export ADAFRUIT_IO_KEY="your-adafruit-io-key"
+```
+
 4. Run the scripts:
 
 ```bash
-python3 blynk_script.py &
-python3 adafruit_script.py
+./run_program.sh
 ```
 
 ---
