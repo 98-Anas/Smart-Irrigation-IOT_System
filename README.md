@@ -115,11 +115,14 @@ Smart-Irrigation-IOT_System/
 ```
 
 ### Dependencies
+Dependencies are listed in `pyproject.toml` and pinned in `uv.lock`. Raspberry Pi OS Bookworm blocks system-wide `pip install`, so install them into a virtual environment with [uv](https://docs.astral.sh/uv/):
+
 ```bash
-sudo apt update
-sudo apt install python3-pip
-pip install paho-mqtt requests ipcqueue psutil RPi.GPIO Adafruit_MCP3008 Adafruit_DHT
+curl -LsSf https://astral.sh/uv/install.sh | sh
+uv sync --frozen
 ```
+
+Then run the scripts with `uv run` (for example `uv run ./run_program.sh`), or activate `.venv` first.
 
 ### Running the System
 
